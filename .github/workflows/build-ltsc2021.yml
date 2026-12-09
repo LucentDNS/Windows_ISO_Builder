@@ -57,7 +57,138 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $api = 'https://api.github.com/repos/adavak/win_iso_zip/releases/tags/${{ matrix.source_tag }}'
           $release = Invoke-RestMethod -Uri $api
-          $parts = @($release.assets | Where-Object { $_.name -match '\\.zip\\.\\d{3}$' } | Sort-Object name)
+          $parts = @($release.assets | Where-Object { $_.name -match '\.zip\.\d{3}
+          if ($parts.Count -ne 3) { throw "Expected 3 source archive parts, found $($parts.Count)" }
+          foreach ($part in $parts) {
+            $dest = Join-Path 'source' $part.name
+            Write-Host "Downloading $($part.name) ($($part.size) bytes)"
+            Invoke-WebRequest -Uri $part.browser_download_url -OutFile $dest
+            if ((Get-Item $dest).Length -ne $part.size) { throw "Size mismatch: $($part.name)" }
+          }
+
+      - name: Extract and verify original ISO
+        shell: pwsh
+        run: |
+          $seven = 'C:\Program Files\7-Zip\7z.exe'
+          $first = Get-ChildItem source -Filter '*.zip.001' | Select-Object -First 1
+          if (!$first) { throw 'Missing first split archive part' }
+          & $seven x $first.FullName "-o$((Resolve-Path source).Path)" -y
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed: $LASTEXITCODE" }
+          $iso = Get-ChildItem source -Filter '*.iso' | Select-Object -First 1
+          if (!$iso) { throw 'Original ISO not found after extraction' }
+          $actual = (Get-FileHash -LiteralPath $iso.FullName -Algorithm SHA256).Hash.ToLower()
+          $expected = '${{ matrix.source_sha256 }}'
+          Write-Host "Original ISO SHA256: $actual"
+          if ($actual -ne $expected) { throw "Source ISO SHA256 mismatch. Expected $expected, got $actual" }
+          "SOURCE_ISO=$($iso.FullName)" >> $env:GITHUB_ENV
+
+      - name: Download pinned patch scripts
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/adavak/Win_ISO_Patching_Scripts/archive/refs/tags/${{ matrix.patch_tag }}.zip'
+          Invoke-WebRequest -Uri $url -OutFile patch-scripts.zip
+          Expand-Archive -LiteralPath patch-scripts.zip -DestinationPath patcher -Force
+          $root = Get-ChildItem patcher -Directory | Select-Object -First 1
+          if (!$root -or !(Test-Path (Join-Path $root.FullName 'Start.cmd'))) {
+            throw 'Pinned patch script archive is incomplete'
+          }
+          Move-Item (Join-Path $root.FullName '*') patcher -Force
+          Remove-Item $root.FullName -Recurse -Force
+          Copy-Item $env:SOURCE_ISO patcher
+
+      - name: Confirm pinned patch manifest
+        shell: pwsh
+        run: |
+          $manifest = 'patcher\Scripts\script_19041_x64.txt'
+          if (!(Test-Path $manifest)) { throw "Missing $manifest" }
+          $text = Get-Content $manifest -Raw
+          if ($text -notmatch '${{ matrix.kb }}') { throw "Pinned manifest does not contain ${{ matrix.kb }}" }
+          Write-Host "Pinned tag: ${{ matrix.patch_tag }}; target update: ${{ matrix.kb }}"
+
+      - name: Integrate updates and build ISO
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location patcher
+          # Start.cmd requires an elevated runner; GitHub-hosted Windows runners run as Administrator.
+          & cmd.exe /d /c 'Start.cmd'
+          if ($LASTEXITCODE -ne 0) { throw "Start.cmd failed with exit code $LASTEXITCODE" }
+          $built = Get-ChildItem -File -Filter '*.iso' | Where-Object { $_.Name -notlike 'zh-cn_windows_10_enterprise_ltsc_2021_x64_dvd_033b7312.iso' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (!$built) { throw 'Patched ISO was not produced' }
+          $hash = (Get-FileHash -LiteralPath $built.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "Built ISO: $($built.Name)"
+          Write-Host "Built SHA256: $hash"
+          "BUILT_ISO=$($built.FullName)" >> $env:GITHUB_ENV
+          "BUILT_SHA256=$hash" >> $env:GITHUB_ENV
+
+      - name: Validate output build number
+        shell: pwsh
+        run: |
+          $iso = $env:BUILT_ISO
+          $mount = Mount-DiskImage -ImagePath $iso -PassThru
+          try {
+            $drive = (Get-DiskImage -ImagePath $iso | Get-Volume | Where-Object DriveLetter | Select-Object -First 1).DriveLetter
+            if (!$drive) { throw 'Could not mount output ISO' }
+            $image = Get-ChildItem "${drive}:\sources" -Filter 'install.wim' -ErrorAction Stop | Select-Object -First 1
+            if (!$image) { throw 'Output install.wim not found' }
+            $versions = Get-WindowsImage -ImagePath $image.FullName
+            $actual = ($versions | Select-Object -First 1).Version
+            Write-Host "Output image version: $actual"
+            if ($actual -notmatch '${{ matrix.build }}$') { throw "Output build mismatch: expected ${{ matrix.build }}, got $actual" }
+          } finally {
+            Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
+          }
+
+      - name: Create and verify split ZIP archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $seven = 'C:\Program Files\7-Zip\7z.exe'
+          $name = "Windows_10_Enterprise_LTSC_2021_x64_zh-CN_${{ matrix.build }}.iso"
+          $isoPath = Join-Path output $name
+          Copy-Item $env:BUILT_ISO $isoPath
+          Push-Location output
+          try {
+            # Match the upstream naming convention: .iso.zip.001, .iso.zip.002, ...
+            & $seven a -tzip -mx=1 -v1900m "$name.zip" $name
+            if ($LASTEXITCODE -ne 0) { throw "7-Zip split ZIP creation failed: $LASTEXITCODE" }
+            $first = "$name.zip.001"
+            if (!(Test-Path $first)) { throw "First split ZIP volume was not created: $first" }
+            & $seven t $first
+            if ($LASTEXITCODE -ne 0) { throw "Split ZIP integrity test failed: $LASTEXITCODE" }
+            $parts = @(Get-ChildItem -File -Filter "$name.zip.*" | Sort-Object Name)
+            if ($parts.Count -lt 2) { throw "Expected multiple split ZIP volumes; found $($parts.Count)" }
+            $isoHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLower()
+            "$isoHash  $name (reconstructed ISO)" | Set-Content SHA256SUMS.txt
+            foreach ($part in $parts) {
+              $hash = (Get-FileHash -LiteralPath $part.FullName -Algorithm SHA256).Hash.ToLower()
+              "$hash  $($part.Name)" | Add-Content SHA256SUMS.txt
+            }
+            Remove-Item $isoPath
+            Write-Host "Created and tested $($parts.Count) split ZIP volumes"
+            Get-Content SHA256SUMS.txt
+          } finally { Pop-Location }
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: LTSC2021-${{ matrix.build }}
+          name: Windows 10 Enterprise LTSC 2021 x64 ${{ matrix.build }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            Windows 10 Enterprise LTSC 2021 x64, zh-CN
+            Target build: ${{ matrix.build }}
+            Patch script: adavak/Win_ISO_Patching_Scripts@${{ matrix.patch_tag }}
+            Update: ${{ matrix.kb }}
+            Source ISO SHA256: ${{ matrix.source_sha256 }}
+            Output ISO SHA256: ${{ env.BUILT_SHA256 }}
+
+            Split ZIP archive: download every .iso.zip.001/.002/... part into one folder, then open .iso.zip.001 with 7-Zip. SHA256SUMS.txt contains hashes for every part and the reconstructed ISO.
+          files: output/*
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+ } | Sort-Object name)
           if ($parts.Count -ne 3) { throw "Expected 3 source archive parts, found $($parts.Count)" }
           foreach ($part in $parts) {
             $dest = Join-Path 'source' $part.name
