@@ -92,8 +92,8 @@ jobs:
           if (!$root -or !(Test-Path (Join-Path $root.FullName 'Start.cmd'))) {
             throw 'Pinned patch script archive is incomplete'
           }
-          Move-Item (Join-Path $root.FullName '*') patcher -Force
-          Remove-Item $root.FullName -Recurse -Force
+          Get-ChildItem -LiteralPath $root.FullName -Force | Move-Item -Destination patcher -Force
+          Remove-Item -LiteralPath $root.FullName -Recurse -Force
           Copy-Item $env:SOURCE_ISO patcher
 
       - name: Confirm pinned patch manifest
@@ -111,10 +111,17 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-Location patcher
           # Start.cmd requires an elevated runner; GitHub-hosted Windows runners run as Administrator.
-          & cmd.exe /d /c 'Start.cmd'
+          # The upstream patcher presents console menus; feed its documented exit/continue choice
+          # sequence so the hosted runner never waits for interactive input.
+          & cmd.exe /d /c '(echo 9 & echo 9 & echo 9) | Start.cmd'
           if ($LASTEXITCODE -ne 0) { throw "Start.cmd failed with exit code $LASTEXITCODE" }
-          $built = Get-ChildItem -File -Filter '*.iso' | Where-Object { $_.Name -notlike 'zh-cn_windows_10_enterprise_ltsc_2021_x64_dvd_033b7312.iso' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $built = Get-ChildItem -Path . -Filter '*.iso' -File -Recurse |
+            Where-Object { $_.FullName -notlike '*\\ISO\\*' } |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (!$built) { throw 'Patched ISO was not produced' }
+          $sourceHash = (Get-FileHash -LiteralPath $env:SOURCE_ISO -Algorithm SHA256).Hash.ToLower()
+          $candidateHash = (Get-FileHash -LiteralPath $built.FullName -Algorithm SHA256).Hash.ToLower()
+          if ($candidateHash -eq $sourceHash) { throw 'Output ISO is byte-identical to the original source; patching did not produce a new ISO' }
           $hash = (Get-FileHash -LiteralPath $built.FullName -Algorithm SHA256).Hash.ToLower()
           Write-Host "Built ISO: $($built.Name)"
           Write-Host "Built SHA256: $hash"
