@@ -22,6 +22,8 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      contents: write
     name: Build ${{ matrix.build }}
     runs-on: windows-latest
     timeout-minutes: 360
@@ -275,6 +277,7 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: LTSC2021-${{ matrix.build }}
           name: Windows 10 Enterprise LTSC 2021 x64 ${{ matrix.build }}
           target_commitish: ${{ github.sha }}
@@ -289,5 +292,3 @@ jobs:
             Split ZIP archive: download every .iso.zip.001/.002/... part into one folder, then open .iso.zip.001 with 7-Zip. SHA256SUMS.txt contains hashes for every part and the reconstructed ISO.
           files: output/*
           fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
