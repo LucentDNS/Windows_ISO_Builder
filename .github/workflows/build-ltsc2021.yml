@@ -105,14 +105,15 @@ jobs:
           $ini = Join-Path $PWD 'W10UI.ini'
           if (!(Test-Path $ini)) { throw 'Pinned W10UI.ini is missing' }
           $iniText = Get-Content -LiteralPath $ini -Raw
-          $iniText = [regex]::Replace($iniText, '(?im)^\s*Cleanup\s*=.*$', 'Cleanup=0')
-          $iniText = [regex]::Replace($iniText, '(?im)^\s*ResetBase\s*=.*$', 'ResetBase=0')
+          # Keep upstream cleanup/reset-base behavior; only disable the expensive ESD export.
+          $iniText = [regex]::Replace($iniText, '(?im)^\s*Cleanup\s*=.*$', 'Cleanup=1')
+          $iniText = [regex]::Replace($iniText, '(?im)^\s*ResetBase\s*=.*$', 'ResetBase=1')
           $iniText = [regex]::Replace($iniText, '(?im)^\s*wim2esd\s*=.*$', 'wim2esd=0')
           Set-Content -LiteralPath $ini -Value $iniText -Encoding utf8
 
           # Keep install.wim. The upstream README warns that WIM-to-ESD conversion
           # consumes substantial time/resources for only ~25% smaller image size.
-          Write-Host 'W10UI settings: Cleanup=0, ResetBase=0, wim2esd=0; Net35/netfx481/ltscfix and WinRE servicing retained.'
+          Write-Host 'W10UI settings: Cleanup=1, ResetBase=1, wim2esd=0; matching pinned upstream settings except ESD conversion.'
 
           # AutoStart=1 bypasses the selection menu. W10UI asks for one final "9"
           # after ISO creation; feed that single documented exit choice.
