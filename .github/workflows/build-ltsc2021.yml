@@ -211,7 +211,8 @@ jobs:
             foreach ($entry in $images) {
               $actual = (Get-WindowsImage -ImagePath $installWim -Index $entry.ImageIndex).Version
               Write-Host "Install index $($entry.ImageIndex) ($($entry.ImageName)): $actual"
-              if ($actual -notmatch '${{ matrix.build }}$') {
+              $expectedVersion = "10.0.${{ matrix.build }}"
+              if ([string]$actual -ne $expectedVersion) {
                 throw "Output build mismatch at index $($entry.ImageIndex): expected ${{ matrix.build }}, got $actual"
               }
             }
