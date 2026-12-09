@@ -139,6 +139,8 @@ jobs:
           }
           $sourceFound = @($iniLines | Where-Object { $_.TrimEnd([char]13) -match '^[ \t]*Net35Source[ \t]*=[ \t]*%cd%\\ISO\\sources\\sxs[ \t]*$' })
           if ($sourceFound.Count -ne 1) { throw 'Pinned W10UI.ini Net35Source does not point to ISO\sources\sxs' }
+          $isoDirFound = @($iniLines | Where-Object { $_.TrimEnd([char]13) -match '^[ \t]*ISODir[ \t]*=[ \t]*$' })
+          if ($isoDirFound.Count -ne 1) { throw 'Pinned W10UI.ini ISODir must remain blank' }
           Write-Host 'Verified upstream W10UI settings; wim2esd=0 is the only INI change.'
 
           # AutoStart=1 bypasses the selection menu. Enable the pinned W10UI.cmd
