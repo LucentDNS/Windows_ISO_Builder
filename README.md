@@ -16,6 +16,6 @@ The source ISO is the original `zh-cn_windows_10_enterprise_ltsc_2021_x64_dvd_03
 1. Open **Actions**.
 2. Select **Build Windows 10 LTSC 2021 ISO**.
 3. Click **Run workflow** and choose `all`, `19044.2728`, or `19044.3208`.
-4. The resulting split 7z archive is published under **Releases**.
+4. The resulting split ZIP archive is published under **Releases** as `*.iso.zip.001`, `*.iso.zip.002`, etc. Download every part into the same folder, then open the `.zip.001` file with 7-Zip to extract the ISO. Each part and the reconstructed ISO have SHA-256 entries in `SHA256SUMS.txt`.
 
 The patch-script tags are pinned; the workflow does not follow the upstream latest tag.
