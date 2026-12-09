@@ -101,12 +101,76 @@ jobs:
           Set-Location patcher
 
           # Preserve the pinned author's W10UI.ini settings; change only wim2esd=1 to 0.
-          # Patch the one ASCII digit in-place so the file's original encoding and line endings remain untouched.
+          # Modify one ASCII digit in-place so the original encoding and line endings are preserved.
           $ini = Join-Path $PWD 'W10UI.ini'
           if (!(Test-Path -LiteralPath $ini)) { throw 'Pinned W10UI.ini is missing' }
           $iniBytes = [System.IO.File]::ReadAllBytes($ini)
           $iniText = [System.Text.Encoding]::Latin1.GetString($iniBytes)
-          $esdPattern = '(?im)^[ \t]*wim2esd[ \t]*=[ \t]*1[ \t]*\r?
+          $iniLines = $iniText -split [char]10
+          $esdLines = @($iniLines | Where-Object { $_.TrimEnd([char]13) -match '^[ \t]*wim2esd[ \t]*=[ \t]*1[ \t]*$' })
+          if ($esdLines.Count -ne 1) { throw "Expected exactly one upstream wim2esd=1 setting; found $($esdLines.Count)" }
+          $esdLine = $esdLines[0].TrimEnd([char]13)
+          $esdOffset = $iniText.IndexOf($esdLines[0]) + $esdLine.LastIndexOf('1')
+          $iniBytes[$esdOffset] = 48
+          [System.IO.File]::WriteAllBytes($ini, $iniBytes)
+          $iniText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($ini))
+          $iniLines = $iniText -split [char]10
+
+          $requiredSettings = @{
+            Net35 = '1'
+            Cleanup = '1'
+            ResetBase = '1'
+            LCUwinre = '1'
+            WinRE = '1'
+            UpdtBootFiles = '0'
+            SkipEdge = '0'
+            wim2esd = '0'
+            wim2swm = '0'
+            ISO = '1'
+            Delete_Source = '0'
+            AutoStart = '1'
+            ltscfix = '1'
+            netfx481 = '1'
+          }
+          foreach ($setting in $requiredSettings.GetEnumerator()) {
+            $pattern = "^[ \t]*$([regex]::Escape($setting.Key))[ \t]*=[ \t]*$([regex]::Escape($setting.Value))[ \t]*$"
+            $found = @($iniLines | Where-Object { $_.TrimEnd([char]13) -match $pattern })
+            if ($found.Count -ne 1) { throw "Pinned W10UI.ini setting mismatch: $($setting.Key) must equal $($setting.Value)" }
+          }
+          $sourceFound = @($iniLines | Where-Object { $_.TrimEnd([char]13) -match '^[ \t]*Net35Source[ \t]*=[ \t]*%cd%\\ISO\\sources\\sxs[ \t]*$' })
+          if ($sourceFound.Count -ne 1) { throw 'Pinned W10UI.ini Net35Source does not point to ISO\sources\sxs' }
+          Write-Host 'Verified upstream W10UI settings; wim2esd=0 is the only INI change.'
+
+          # AutoStart=1 bypasses the selection menu. Enable the pinned W10UI.cmd
+          # AutoStart exit guard, which skips the final interactive CHOICE prompt.
+          # Patch only the two ASCII comment bytes; preserve all other batch-file bytes.
+          $w10ui = Join-Path $PWD 'W10UI.cmd'
+          if (!(Test-Path -LiteralPath $w10ui)) { throw 'Pinned W10UI.cmd is missing' }
+          $w10uiBytes = [System.IO.File]::ReadAllBytes($w10ui)
+          $w10uiText = [System.Text.Encoding]::Latin1.GetString($w10uiBytes)
+          $w10uiLines = $w10uiText -split [char]10
+          $lineOffset = 0
+          $guardCount = 0
+          foreach ($line in $w10uiLines) {
+            $cleanLine = $line.TrimEnd([char]13)
+            if ($cleanLine -match '^[ \t]*::[ \t]*if %autostart% neq 0 goto :eof[ \t]*$') {
+              $commentIndex = $lineOffset + $cleanLine.IndexOf('::')
+              $w10uiBytes[$commentIndex] = 32
+              $w10uiBytes[$commentIndex + 1] = 32
+              $guardCount++
+            }
+            $lineOffset += $line.Length + 1
+          }
+          if ($guardCount -ne 1) { throw "Expected exactly one commented AutoStart exit guard; found $guardCount" }
+          [System.IO.File]::WriteAllBytes($w10ui, $w10uiBytes)
+          $w10uiText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($w10ui))
+          $activeGuard = @($w10uiText -split [char]10 | Where-Object { $_.TrimEnd([char]13) -match '^[ \t]+if %autostart% neq 0 goto :eof[ \t]*$' })
+          if ($activeGuard.Count -ne 1) { throw 'Failed to enable W10UI AutoStart exit guard' }
+
+          Write-Host 'Enabled W10UI AutoStart exit guard; no interactive CHOICE input is required.'
+          Write-Host 'Starting pinned patcher. DISM output will be streamed below.'
+          # Normalize CMD's exit code; later steps independently verify ISO contents and archive integrity.
+          & cmd.exe /d /c 'call Start.cmd & exit /b 0' 2>&1 | ForEach-Object { Write-Host $_ }
 
           $sourceHash = (Get-FileHash -LiteralPath $env:SOURCE_ISO -Algorithm SHA256).Hash.ToLower()
           $built = Get-ChildItem -Path . -Filter '*.iso' -File |
@@ -152,8 +216,8 @@ jobs:
               }
             }
 
-            # The upstream W10UI boot.wim re-export optimization can emit a DISM 87
-            # warning on hosted runners. Verify the retained boot.wim remains readable.
+            # W10UI's boot.wim re-export optimization can emit a DISM 87 warning on hosted runners.
+            # Verify that the retained boot.wim is still readable rather than assuming the warning is harmless.
             $bootWim = Join-Path $imagePath 'boot.wim'
             if (!(Test-Path -LiteralPath $bootWim)) { throw 'Output sources\boot.wim is missing' }
             $bootImages = @(Get-WindowsImage -ImagePath $bootWim)
@@ -186,341 +250,6 @@ jobs:
             if ($parts.Count -lt 2) { throw "Expected multiple split ZIP volumes; found $($parts.Count)" }
             $oversized = @($parts | Where-Object { $_.Length -ge 2GB })
             if ($oversized.Count -gt 0) { throw "Split ZIP volume(s) must each be below 2 GiB: $($oversized.Name -join ', ')" }
-            $isoHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLower()
-            "$isoHash  $name (reconstructed ISO)" | Set-Content SHA256SUMS.txt
-            foreach ($part in $parts) {
-              $hash = (Get-FileHash -LiteralPath $part.FullName -Algorithm SHA256).Hash.ToLower()
-              "$hash  $($part.Name)" | Add-Content SHA256SUMS.txt
-            }
-            Remove-Item $isoPath
-            Write-Host "Created and tested $($parts.Count) split ZIP volumes"
-            Get-Content SHA256SUMS.txt
-          } finally { Pop-Location }
-
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: LTSC2021-${{ matrix.build }}
-          name: Windows 10 Enterprise LTSC 2021 x64 ${{ matrix.build }}
-          target_commitish: ${{ github.sha }}
-          body: |
-            Windows 10 Enterprise LTSC 2021 x64, zh-CN
-            Target build: ${{ matrix.build }}
-            Patch script: adavak/Win_ISO_Patching_Scripts@${{ matrix.patch_tag }}
-            Update: ${{ matrix.kb }}
-            Source ISO SHA256: ${{ matrix.source_sha256 }}
-            Output ISO SHA256: ${{ env.BUILT_SHA256 }}
-
-            Split ZIP archive: download every .iso.zip.001/.002/... part into one folder, then open .iso.zip.001 with 7-Zip. SHA256SUMS.txt contains hashes for every part and the reconstructed ISO.
-          files: output/*
-          fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-          $esdMatches = [regex]::Matches($iniText, $esdPattern)
-          if ($esdMatches.Count -ne 1) { throw "Expected exactly one upstream wim2esd=1 setting; found $($esdMatches.Count)" }
-          $esdDigit = $esdMatches[0].Index + $esdMatches[0].Value.LastIndexOf('1')
-          $iniBytes[$esdDigit] = [byte][char]'0'
-          [System.IO.File]::WriteAllBytes($ini, $iniBytes)
-          $iniText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($ini))
-
-          $requiredSettings = @{
-            Net35 = '1'
-            Cleanup = '1'
-            ResetBase = '1'
-            LCUwinre = '1'
-            WinRE = '1'
-            UpdtBootFiles = '0'
-            SkipEdge = '0'
-            wim2esd = '0'
-            wim2swm = '0'
-            ISO = '1'
-            Delete_Source = '0'
-            AutoStart = '1'
-            ltscfix = '1'
-            netfx481 = '1'
-          }
-          foreach ($setting in $requiredSettings.GetEnumerator()) {
-            $settingPattern = "(?im)^[ \t]*$([regex]::Escape($setting.Key))[ \t]*=[ \t]*$([regex]::Escape($setting.Value))[ \t]*\r?$"
-            if ([regex]::Matches($iniText, $settingPattern).Count -ne 1) {
-              throw "Pinned W10UI.ini setting mismatch: $($setting.Key) must equal $($setting.Value)"
-            }
-          }
-          if ($iniText -notmatch '(?im)^[ \t]*Net35Source[ \t]*=[ \t]*%cd%\\ISO\\sources\\sxs[ \t]*\r?
-
-          $sourceHash = (Get-FileHash -LiteralPath $env:SOURCE_ISO -Algorithm SHA256).Hash.ToLower()
-          $built = Get-ChildItem -Path . -Filter '*.iso' -File |
-            ForEach-Object {
-              $fileHash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
-              if ($fileHash -ne $sourceHash) { [pscustomobject]@{ File = $_; Hash = $fileHash } }
-            } |
-            Sort-Object { $_.File.LastWriteTime } -Descending |
-            Select-Object -First 1
-          if (!$built) { throw 'No new patched ISO was produced; refusing to publish the source ISO' }
-          $hash = $built.Hash
-          Write-Host "Built ISO: $($built.File.Name)"
-          Write-Host "Built SHA256: $hash"
-          "BUILT_ISO=$($built.File.FullName)" >> $env:GITHUB_ENV
-          "BUILT_SHA256=$hash" >> $env:GITHUB_ENV
-
-      - name: Validate output build number
-        shell: pwsh
-        run: |
-          $iso = $env:BUILT_ISO
-          $mount = Mount-DiskImage -ImagePath $iso -PassThru
-          try {
-            $drive = (Get-DiskImage -ImagePath $iso | Get-Volume | Where-Object DriveLetter | Select-Object -First 1).DriveLetter
-            if (!$drive) { throw 'Could not mount output ISO' }
-            $imagePath = "${drive}:\sources"
-            $image = Get-ChildItem -LiteralPath $imagePath -File | Where-Object { $_.Name -match '^install\.(wim|esd)$' } | Select-Object -First 1
-            if (!$image) { throw "Output install.wim/install.esd not found in $imagePath" }
-
-            # Validate every edition index, not just index 1.
-            $images = @(Get-WindowsImage -ImagePath $image.FullName)
-            if ($images.Count -eq 0) { throw 'No Windows image indexes found in output install image' }
-            foreach ($entry in $images) {
-              $actual = (Get-WindowsImage -ImagePath $image.FullName -Index $entry.ImageIndex).Version
-              Write-Host "Index $($entry.ImageIndex) ($($entry.ImageName)): $actual"
-              if ($actual -notmatch '${{ matrix.build }}$') {
-                throw "Output build mismatch at index $($entry.ImageIndex): expected ${{ matrix.build }}, got $actual"
-              }
-            }
-          } finally {
-            Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
-          }
-
-      - name: Create and verify split ZIP archive
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $seven = 'C:\Program Files\7-Zip\7z.exe'
-          $name = "Windows_10_Enterprise_LTSC_2021_x64_zh-CN_${{ matrix.build }}.iso"
-          $isoPath = Join-Path output $name
-          Copy-Item $env:BUILT_ISO $isoPath
-          Push-Location output
-          try {
-            # Match the upstream naming convention: .iso.zip.001, .iso.zip.002, ...
-            & $seven a -tzip -mx=1 -v1900m "$name.zip" $name
-            if ($LASTEXITCODE -ne 0) { throw "7-Zip split ZIP creation failed: $LASTEXITCODE" }
-            $first = "$name.zip.001"
-            if (!(Test-Path $first)) { throw "First split ZIP volume was not created: $first" }
-            & $seven t $first
-            if ($LASTEXITCODE -ne 0) { throw "Split ZIP integrity test failed: $LASTEXITCODE" }
-            $parts = @(Get-ChildItem -File -Filter "$name.zip.*" | Sort-Object Name)
-            if ($parts.Count -lt 2) { throw "Expected multiple split ZIP volumes; found $($parts.Count)" }
-            $isoHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLower()
-            "$isoHash  $name (reconstructed ISO)" | Set-Content SHA256SUMS.txt
-            foreach ($part in $parts) {
-              $hash = (Get-FileHash -LiteralPath $part.FullName -Algorithm SHA256).Hash.ToLower()
-              "$hash  $($part.Name)" | Add-Content SHA256SUMS.txt
-            }
-            Remove-Item $isoPath
-            Write-Host "Created and tested $($parts.Count) split ZIP volumes"
-            Get-Content SHA256SUMS.txt
-          } finally { Pop-Location }
-
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: LTSC2021-${{ matrix.build }}
-          name: Windows 10 Enterprise LTSC 2021 x64 ${{ matrix.build }}
-          target_commitish: ${{ github.sha }}
-          body: |
-            Windows 10 Enterprise LTSC 2021 x64, zh-CN
-            Target build: ${{ matrix.build }}
-            Patch script: adavak/Win_ISO_Patching_Scripts@${{ matrix.patch_tag }}
-            Update: ${{ matrix.kb }}
-            Source ISO SHA256: ${{ matrix.source_sha256 }}
-            Output ISO SHA256: ${{ env.BUILT_SHA256 }}
-
-            Split ZIP archive: download every .iso.zip.001/.002/... part into one folder, then open .iso.zip.001 with 7-Zip. SHA256SUMS.txt contains hashes for every part and the reconstructed ISO.
-          files: output/*
-          fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-) {
-            throw 'Pinned W10UI.ini Net35Source does not point to ISO\sources\sxs'
-          }
-          Write-Host 'Verified upstream W10UI settings; wim2esd=0 is the only INI change.'
-
-          # AutoStart=1 bypasses the selection menu. The pinned W10UI.cmd has an
-          # intentionally commented AutoStart exit guard, so enable that guard.
-          # This skips CHOICE itself; piping "9" does not work because CHOICE reads the console.
-          # Change only the two ASCII comment bytes to preserve the upstream batch encoding.
-          $w10ui = Join-Path $PWD 'W10UI.cmd'
-          if (!(Test-Path -LiteralPath $w10ui)) { throw 'Pinned W10UI.cmd is missing' }
-          $w10uiBytes = [System.IO.File]::ReadAllBytes($w10ui)
-          $w10uiText = [System.Text.Encoding]::Latin1.GetString($w10uiBytes)
-          $guardPattern = '(?im)^[ \t]*::[ \t]*if %autostart% neq 0 goto :eof(?=[ \t]*\r?$)'
-          $guardMatches = [regex]::Matches($w10uiText, $guardPattern)
-          if ($guardMatches.Count -ne 1) { throw "Expected exactly one commented AutoStart exit guard; found $($guardMatches.Count)" }
-          $commentOffset = $guardMatches[0].Value.IndexOf('::')
-          $commentIndex = $guardMatches[0].Index + $commentOffset
-          $w10uiBytes[$commentIndex] = 32
-          $w10uiBytes[$commentIndex + 1] = 32
-          [System.IO.File]::WriteAllBytes($w10ui, $w10uiBytes)
-          $w10uiText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($w10ui))
-          if ($w10uiText -notmatch '(?im)^[ \t]+if %autostart% neq 0 goto :eof[ \t]*\r?
-
-          $sourceHash = (Get-FileHash -LiteralPath $env:SOURCE_ISO -Algorithm SHA256).Hash.ToLower()
-          $built = Get-ChildItem -Path . -Filter '*.iso' -File |
-            ForEach-Object {
-              $fileHash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
-              if ($fileHash -ne $sourceHash) { [pscustomobject]@{ File = $_; Hash = $fileHash } }
-            } |
-            Sort-Object { $_.File.LastWriteTime } -Descending |
-            Select-Object -First 1
-          if (!$built) { throw 'No new patched ISO was produced; refusing to publish the source ISO' }
-          $hash = $built.Hash
-          Write-Host "Built ISO: $($built.File.Name)"
-          Write-Host "Built SHA256: $hash"
-          "BUILT_ISO=$($built.File.FullName)" >> $env:GITHUB_ENV
-          "BUILT_SHA256=$hash" >> $env:GITHUB_ENV
-
-      - name: Validate output build number
-        shell: pwsh
-        run: |
-          $iso = $env:BUILT_ISO
-          $mount = Mount-DiskImage -ImagePath $iso -PassThru
-          try {
-            $drive = (Get-DiskImage -ImagePath $iso | Get-Volume | Where-Object DriveLetter | Select-Object -First 1).DriveLetter
-            if (!$drive) { throw 'Could not mount output ISO' }
-            $imagePath = "${drive}:\sources"
-            $image = Get-ChildItem -LiteralPath $imagePath -File | Where-Object { $_.Name -match '^install\.(wim|esd)$' } | Select-Object -First 1
-            if (!$image) { throw "Output install.wim/install.esd not found in $imagePath" }
-
-            # Validate every edition index, not just index 1.
-            $images = @(Get-WindowsImage -ImagePath $image.FullName)
-            if ($images.Count -eq 0) { throw 'No Windows image indexes found in output install image' }
-            foreach ($entry in $images) {
-              $actual = (Get-WindowsImage -ImagePath $image.FullName -Index $entry.ImageIndex).Version
-              Write-Host "Index $($entry.ImageIndex) ($($entry.ImageName)): $actual"
-              if ($actual -notmatch '${{ matrix.build }}$') {
-                throw "Output build mismatch at index $($entry.ImageIndex): expected ${{ matrix.build }}, got $actual"
-              }
-            }
-          } finally {
-            Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
-          }
-
-      - name: Create and verify split ZIP archive
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $seven = 'C:\Program Files\7-Zip\7z.exe'
-          $name = "Windows_10_Enterprise_LTSC_2021_x64_zh-CN_${{ matrix.build }}.iso"
-          $isoPath = Join-Path output $name
-          Copy-Item $env:BUILT_ISO $isoPath
-          Push-Location output
-          try {
-            # Match the upstream naming convention: .iso.zip.001, .iso.zip.002, ...
-            & $seven a -tzip -mx=1 -v1900m "$name.zip" $name
-            if ($LASTEXITCODE -ne 0) { throw "7-Zip split ZIP creation failed: $LASTEXITCODE" }
-            $first = "$name.zip.001"
-            if (!(Test-Path $first)) { throw "First split ZIP volume was not created: $first" }
-            & $seven t $first
-            if ($LASTEXITCODE -ne 0) { throw "Split ZIP integrity test failed: $LASTEXITCODE" }
-            $parts = @(Get-ChildItem -File -Filter "$name.zip.*" | Sort-Object Name)
-            if ($parts.Count -lt 2) { throw "Expected multiple split ZIP volumes; found $($parts.Count)" }
-            $isoHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLower()
-            "$isoHash  $name (reconstructed ISO)" | Set-Content SHA256SUMS.txt
-            foreach ($part in $parts) {
-              $hash = (Get-FileHash -LiteralPath $part.FullName -Algorithm SHA256).Hash.ToLower()
-              "$hash  $($part.Name)" | Add-Content SHA256SUMS.txt
-            }
-            Remove-Item $isoPath
-            Write-Host "Created and tested $($parts.Count) split ZIP volumes"
-            Get-Content SHA256SUMS.txt
-          } finally { Pop-Location }
-
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: LTSC2021-${{ matrix.build }}
-          name: Windows 10 Enterprise LTSC 2021 x64 ${{ matrix.build }}
-          target_commitish: ${{ github.sha }}
-          body: |
-            Windows 10 Enterprise LTSC 2021 x64, zh-CN
-            Target build: ${{ matrix.build }}
-            Patch script: adavak/Win_ISO_Patching_Scripts@${{ matrix.patch_tag }}
-            Update: ${{ matrix.kb }}
-            Source ISO SHA256: ${{ matrix.source_sha256 }}
-            Output ISO SHA256: ${{ env.BUILT_SHA256 }}
-
-            Split ZIP archive: download every .iso.zip.001/.002/... part into one folder, then open .iso.zip.001 with 7-Zip. SHA256SUMS.txt contains hashes for every part and the reconstructed ISO.
-          files: output/*
-          fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-) {
-            throw 'Failed to enable W10UI AutoStart exit guard'
-          }
-
-          Write-Host 'Enabled W10UI AutoStart exit guard; no interactive CHOICE input is required.'
-          Write-Host 'Starting pinned patcher. DISM output will be streamed below.'
-          # Normalize CMD's exit code; the next steps independently verify the ISO contents and archive.
-          & cmd.exe /d /c 'call Start.cmd & exit /b 0' 2>&1 | ForEach-Object { Write-Host $_ }
-
-          $sourceHash = (Get-FileHash -LiteralPath $env:SOURCE_ISO -Algorithm SHA256).Hash.ToLower()
-          $built = Get-ChildItem -Path . -Filter '*.iso' -File |
-            ForEach-Object {
-              $fileHash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
-              if ($fileHash -ne $sourceHash) { [pscustomobject]@{ File = $_; Hash = $fileHash } }
-            } |
-            Sort-Object { $_.File.LastWriteTime } -Descending |
-            Select-Object -First 1
-          if (!$built) { throw 'No new patched ISO was produced; refusing to publish the source ISO' }
-          $hash = $built.Hash
-          Write-Host "Built ISO: $($built.File.Name)"
-          Write-Host "Built SHA256: $hash"
-          "BUILT_ISO=$($built.File.FullName)" >> $env:GITHUB_ENV
-          "BUILT_SHA256=$hash" >> $env:GITHUB_ENV
-
-      - name: Validate output build number
-        shell: pwsh
-        run: |
-          $iso = $env:BUILT_ISO
-          $mount = Mount-DiskImage -ImagePath $iso -PassThru
-          try {
-            $drive = (Get-DiskImage -ImagePath $iso | Get-Volume | Where-Object DriveLetter | Select-Object -First 1).DriveLetter
-            if (!$drive) { throw 'Could not mount output ISO' }
-            $imagePath = "${drive}:\sources"
-            $image = Get-ChildItem -LiteralPath $imagePath -File | Where-Object { $_.Name -match '^install\.(wim|esd)$' } | Select-Object -First 1
-            if (!$image) { throw "Output install.wim/install.esd not found in $imagePath" }
-
-            # Validate every edition index, not just index 1.
-            $images = @(Get-WindowsImage -ImagePath $image.FullName)
-            if ($images.Count -eq 0) { throw 'No Windows image indexes found in output install image' }
-            foreach ($entry in $images) {
-              $actual = (Get-WindowsImage -ImagePath $image.FullName -Index $entry.ImageIndex).Version
-              Write-Host "Index $($entry.ImageIndex) ($($entry.ImageName)): $actual"
-              if ($actual -notmatch '${{ matrix.build }}$') {
-                throw "Output build mismatch at index $($entry.ImageIndex): expected ${{ matrix.build }}, got $actual"
-              }
-            }
-          } finally {
-            Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
-          }
-
-      - name: Create and verify split ZIP archive
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $seven = 'C:\Program Files\7-Zip\7z.exe'
-          $name = "Windows_10_Enterprise_LTSC_2021_x64_zh-CN_${{ matrix.build }}.iso"
-          $isoPath = Join-Path output $name
-          Copy-Item $env:BUILT_ISO $isoPath
-          Push-Location output
-          try {
-            # Match the upstream naming convention: .iso.zip.001, .iso.zip.002, ...
-            & $seven a -tzip -mx=1 -v1900m "$name.zip" $name
-            if ($LASTEXITCODE -ne 0) { throw "7-Zip split ZIP creation failed: $LASTEXITCODE" }
-            $first = "$name.zip.001"
-            if (!(Test-Path $first)) { throw "First split ZIP volume was not created: $first" }
-            & $seven t $first
-            if ($LASTEXITCODE -ne 0) { throw "Split ZIP integrity test failed: $LASTEXITCODE" }
-            $parts = @(Get-ChildItem -File -Filter "$name.zip.*" | Sort-Object Name)
-            if ($parts.Count -lt 2) { throw "Expected multiple split ZIP volumes; found $($parts.Count)" }
             $isoHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLower()
             "$isoHash  $name (reconstructed ISO)" | Set-Content SHA256SUMS.txt
             foreach ($part in $parts) {
