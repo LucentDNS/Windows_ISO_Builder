@@ -136,10 +136,9 @@ jobs:
           try {
             $drive = (Get-DiskImage -ImagePath $iso | Get-Volume | Where-Object DriveLetter | Select-Object -First 1).DriveLetter
             if (!$drive) { throw 'Could not mount output ISO' }
-            $image = Get-ChildItem "${drive}:\sources" -Filter 'install.wim' -ErrorAction Stop | Select-Object -First 1
-            if (!$image) { throw 'Output install.wim not found' }
-            $versions = Get-WindowsImage -ImagePath $image.FullName
-            $actual = ($versions | Select-Object -First 1).Version
+            $image = Get-ChildItem "${drive}:\\sources" -File | Where-Object { $_.Name -match '^install\\.(wim|esd)$' } | Select-Object -First 1
+            if (!$image) { throw 'Output install.wim/install.esd not found' }
+            $actual = (Get-WindowsImage -ImagePath $image.FullName -Index 1).Version
             Write-Host "Output image version: $actual"
             if ($actual -notmatch '${{ matrix.build }}$') { throw "Output build mismatch: expected ${{ matrix.build }}, got $actual" }
           } finally {
