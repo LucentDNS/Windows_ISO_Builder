@@ -238,7 +238,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $seven = 'C:\Program Files\7-Zip\7z.exe'
           $name = "Windows_10_Enterprise_LTSC_2021_x64_zh-CN_${{ matrix.build }}.iso"
-          $isoPath = Join-Path output $name
+          $isoPath = Join-Path (Resolve-Path output).Path $name
           Copy-Item $env:BUILT_ISO $isoPath
           Push-Location output
           try {
