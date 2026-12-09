@@ -264,6 +264,14 @@ jobs:
             Get-Content SHA256SUMS.txt
           } finally { Pop-Location }
 
+      - name: Preserve verified release assets as Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LTSC2021-${{ matrix.build }}-release-assets
+          path: output/*
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
