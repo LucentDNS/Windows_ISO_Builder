@@ -1,9 +1,6 @@
 name: Build Windows 10 LTSC 2021 ISO
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       target:
