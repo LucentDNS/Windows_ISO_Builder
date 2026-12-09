@@ -1,6 +1,9 @@
 name: Build Windows 10 LTSC 2021 ISO
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       target:
@@ -28,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.target == 'all' && '[{"build":"19044.2728","patch_tag":"v5.2.6","kb":"KB5023696","source_tag":"Windows_10_LTSC_2021_X64_ZH-CN","source_sha256":"c117c5ddbc51f315c739f9321d4907fa50090ba7b48e7e9a2d173d49ef2f73a3"},{"build":"19044.3208","patch_tag":"v2023.7b","kb":"KB5028166","source_tag":"Windows_10_LTSC_2021_X64_ZH-CN","source_sha256":"c117c5ddbc51f315c739f9321d4907fa50090ba7b48e7e9a2d173d49ef2f73a3"}]' || inputs.target == '19044.2728' && '[{"build":"19044.2728","patch_tag":"v5.2.6","kb":"KB5023696","source_tag":"Windows_10_LTSC_2021_X64_ZH-CN","source_sha256":"c117c5ddbc51f315c739f9321d4907fa50090ba7b48e7e9a2d173d49ef2f73a3"}]' || '[{"build":"19044.3208","patch_tag":"v2023.7b","kb":"KB5028166","source_tag":"Windows_10_LTSC_2021_X64_ZH-CN","source_sha256":"c117c5ddbc51f315c739f9321d4907fa50090ba7b48e7e9a2d173d49ef2f73a3"}]') }}
+        include: ${{ fromJSON((inputs.target || 'all') == 'all' && '[{"build":"19044.2728","patch_tag":"v5.2.6","kb":"KB5023696","source_tag":"Windows_10_LTSC_2021_X64_ZH-CN","source_sha256":"c117c5ddbc51f315c739f9321d4907fa50090ba7b48e7e9a2d173d49ef2f73a3"},{"build":"19044.3208","patch_tag":"v2023.7b","kb":"KB5028166","source_tag":"Windows_10_LTSC_2021_X64_ZH-CN","source_sha256":"c117c5ddbc51f315c739f9321d4907fa50090ba7b48e7e9a2d173d49ef2f73a3"}]' || inputs.target == '19044.2728' && '[{"build":"19044.2728","patch_tag":"v5.2.6","kb":"KB5023696","source_tag":"Windows_10_LTSC_2021_X64_ZH-CN","source_sha256":"c117c5ddbc51f315c739f9321d4907fa50090ba7b48e7e9a2d173d49ef2f73a3"}]' || '[{"build":"19044.3208","patch_tag":"v2023.7b","kb":"KB5028166","source_tag":"Windows_10_LTSC_2021_X64_ZH-CN","source_sha256":"c117c5ddbc51f315c739f9321d4907fa50090ba7b48e7e9a2d173d49ef2f73a3"}]') }}
 
     steps:
       - name: Prepare tools and folders
